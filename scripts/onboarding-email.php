@@ -28,10 +28,8 @@
         'from'               => getenv('MAIL_FROM') ?: 'Victor <victor@ressonance.com>',
         'reply_to'           => getenv('MAIL_REPLY_TO') ?: 'victor@ressonance.com',
 
-        // URLs & Unsubscribe
+        // URLs
         'spa_url'            => rtrim(getenv('APP_SPA_URL') ?: 'https://app.ressonance.com', '/'),
-        'api_url'            => rtrim(getenv('APP_URL') ?: 'https://api.ressonance.com', '/'),
-        'unsubscribe_secret' => getenv('ONBOARDING_UNSUBSCRIBE_SECRET') ?: '',
     ];
 
     $dryRun = in_array('--dry-run', $argv, true);
@@ -41,8 +39,8 @@
         exit(0);
     }
 
-    if (! $dryRun && ($config['sendkit_api_key'] === '' || $config['unsubscribe_secret'] === '')) {
-        fwrite(STDERR, "Missing SENDKIT_API_KEY or ONBOARDING_UNSUBSCRIBE_SECRET.\n");
+    if (! $dryRun && $config['sendkit_api_key'] === '') {
+        fwrite(STDERR, "Missing SENDKIT_API_KEY.\n");
         exit(1);
     }
 
@@ -64,7 +62,7 @@
         )
     ');
 
-    $tz = new DateTimeZone('UTC');
+    $tz = new DateTimeZone(getenv('APP_TIMEZONE') ?: 'America/Sao_Paulo');
     $now = new DateTimeImmutable('now', $tz);
     $oldest = $now->modify("-{$config['max_age_hours']} hours");
     if ($config['starts_at']) {
@@ -83,8 +81,7 @@
             'sql' => '
                 SELECT id, name, email
                 FROM users
-                WHERE onboarding_emails_opt_out_at IS NULL
-                  AND email_verified_at IS NOT NULL
+                WHERE email_verified_at IS NOT NULL
                   AND email_verified_at >= :oldest
                 ORDER BY id
             ',
@@ -94,8 +91,7 @@
             'sql' => '
                 SELECT id, name, email
                 FROM users
-                WHERE onboarding_emails_opt_out_at IS NULL
-                  AND email_verified_at IS NULL
+                WHERE email_verified_at IS NULL
                   AND created_at BETWEEN :oldest AND :delayed
                 ORDER BY id
             ',
@@ -105,8 +101,7 @@
             'sql' => '
                 SELECT u.id, u.name, u.email
                 FROM users u
-                WHERE u.onboarding_emails_opt_out_at IS NULL
-                  AND u.email_verified_at IS NOT NULL
+                WHERE u.email_verified_at IS NOT NULL
                   AND u.email_verified_at BETWEEN :oldest AND :delayed
                   AND NOT EXISTS (
                       SELECT 1
@@ -165,8 +160,6 @@
     function buildEmail(string $type, array $user, array $config): array
     {
         $firstName = strtok((string) $user['name'], ' ') ?: 'there';
-        $sig = hash_hmac('sha256', (string) $user['id'], $config['unsubscribe_secret']);
-        $unsubscribeUrl = "{$config['api_url']}/onboarding/unsubscribe/{$user['id']}?sig={$sig}";
         $spaUrl = $config['spa_url'];
 
         $templates = [
@@ -174,8 +167,7 @@
                 'subject' => 'Welcome to Ressonance',
                 'lines' => [
                     'Thanks for verifying your email and joining Ressonance.',
-                    'The fastest way to get going: create your first app, grab the keys and connect your client over WebSocket. It takes about two
-                    minutes.',
+                    'The fastest way to get going: create your first app, grab the keys and connect your client over WebSocket. It takes about two minutes.',
                     'Just reply to this email if you get stuck. I read everything.',
                 ],
                 'cta' => 'Open Ressonance',
@@ -205,8 +197,7 @@
         $text = "Hey {$firstName},\n\n"
             . implode("\n\n", $tpl['lines'])
             . "\n\n{$tpl['cta']}: {$spaUrl}\n\n"
-            . "— Victor, co-founder of Ressonance\n\n"
-            . "Unsubscribe: {$unsubscribeUrl}\n";
+            . "— Victor, co-founder of Ressonance\n";
 
         $htmlLines = array_map(
             fn (string $l) => '<p>' . htmlspecialchars($l, ENT_QUOTES, 'UTF-8') . '</p>',
@@ -218,15 +209,12 @@
             . implode("\n", $htmlLines)
             . '<p><a href="' . htmlspecialchars($spaUrl, ENT_QUOTES, 'UTF-8') . '">' . htmlspecialchars($tpl['cta'], ENT_QUOTES, 'UTF-8') . '</a></p>'
             . '<p>— Victor, co-founder of Ressonance</p>'
-            . '<p style="font-size:12px;color:#666;margin-top:24px">Don\'t want these? <a href="' . htmlspecialchars($unsubscribeUrl, ENT_QUOTES, 'UTF-8')
-            . '">Unsubscribe</a>.</p>'
             . '</div>';
 
         return [
             'subject' => $tpl['subject'],
             'text' => $text,
             'html' => $html,
-            'unsubscribe_url' => $unsubscribeUrl,
         ];
     }
 
@@ -239,10 +227,6 @@
             'subject' => $mail['subject'],
             'html' => $mail['html'],
             'text' => $mail['text'],
-            'headers' => [
-                'List-Unsubscribe' => "<{$mail['unsubscribe_url']}>",
-                'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click',
-            ],
         ], JSON_THROW_ON_ERROR);
 
         $ch = curl_init('https://api.sendkit.dev/emails');
